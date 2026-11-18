@@ -272,6 +272,7 @@ impl Workspace {
                                 "session-{index}-{}",
                                 session.session_id
                             )))
+                            .relative()
                             .flex()
                             .items_center()
                             .gap(px(4.))
@@ -349,13 +350,22 @@ impl Workspace {
                                 }),
                             )
                             // Row actions, shown while the pointer is on the row.
+                            // They overlay the row's right edge instead of taking
+                            // space: a display toggle (hidden/flex) between GPUI's
+                            // prepaint and paint passes panics ("must call prepaint
+                            // before paint") the moment group-hover flips it, so the
+                            // strip is always laid out and hides by visibility only —
+                            // the activity mark still hugs the row's right edge.
                             .child(
                                 div()
-                                    // hidden, not invisible: the actions reserve no
-                                    // space, so the activity mark hugs the row's right
-                                    // edge; hovering slides them in, shrinking the label.
-                                    .hidden()
-                                    .when(hover, |d| d.group_hover("session-row", |d| d.flex()))
+                                    .absolute()
+                                    .top(px(4.))
+                                    .right(px(2.))
+                                    .flex()
+                                    .gap(px(4.))
+                                    .bg(host_surface.blend(theme.overlay(0.06)))
+                                    .invisible()
+                                    .when(hover, |d| d.group_hover("session-row", |d| d.visible()))
                                     .child(
                                         small_icon_button(
                                             SharedString::from(format!(
@@ -568,6 +578,7 @@ impl Workspace {
                 div()
                     .id(SharedString::from(format!("side-tab-{window_id}")))
                     .group("side-tab")
+                    .relative()
                     // Tabs in a row are all one width, as tab strips' are.
                     .when(horizontal, |d| d.left(offset).flex_none().w(px(TAB_WIDTH)))
                     .when(!horizontal, |d| d.top(offset).ml(px(2. * indent)))
@@ -661,11 +672,20 @@ impl Workspace {
                     .when(selected, |d| {
                         d.child(
                             div()
-                                // hidden, not invisible: the close button reserves no
-                                // space, so the selected tab's activity mark lines up
-                                // with the others.
-                                .hidden()
-                                .when(hover, |d| d.group_hover("side-tab", |d| d.flex()))
+                                // Overlay, not display toggle: hidden/flex
+                                // flips panic GPUI between its passes when
+                                // group-hover fires, so like the session
+                                // rows this is always laid out, absolute,
+                                // and revealed by visibility only. The
+                                // selected tab's activity mark keeps its
+                                // right edge; the button covers it while
+                                // hovered.
+                                .absolute()
+                                .top(px(4.))
+                                .right(px(2.))
+                                .bg(host_surface.blend(active_fill))
+                                .invisible()
+                                .when(hover, |d| d.group_hover("side-tab", |d| d.visible()))
                                 .child(
                                     small_icon_button(
                                         SharedString::from(format!("side-tab-close-{window_id}")),
