@@ -161,8 +161,13 @@ pub enum TermEvent {
     Bell,
     Title(String),
     Pwd(String),
-    Notification { title: String, body: String },
+    Notification {
+        title: String,
+        body: String,
+    },
     Clipboard(String),
+    /// A program asked to read the clipboard (an OSC 52 query), for the UI to answer.
+    ClipboardRead,
     ChildExited(i64),
 }
 
@@ -226,6 +231,9 @@ pub struct TerminalState {
     pub received: u64,
     pub exit_code: Option<i64>,
     events: Vec<TermEvent>,
+    /// Output tail an OSC 52 read query may be split across (see
+    /// [`TerminalState::scan_clipboard_query`]).
+    query_carry: Vec<u8>,
     /// The selection's fixed end, in screen coordinates (scrollback included).
     anchor: Option<(PointCoordinate, SelectMode)>,
     local_theme: Option<TerminalTheme>,
@@ -240,6 +248,37 @@ fn ghostty_cursor(shape: CursorShape) -> ghostty_vt::terminal::CursorStyle {
         CursorShape::HollowBlock => CursorStyle::BlockHollow,
         CursorShape::Bar => CursorStyle::Bar,
         CursorShape::Underline => CursorStyle::Underline,
+    }
+}
+
+/// The length through a query's terminator when `bytes` opens an OSC 52 read
+/// query (`ESC ] 52 ; <location> ; ?` closed by BEL or ST); `None` when they
+/// don't, or when the query may still complete in later bytes.
+fn clipboard_query_end(bytes: &[u8]) -> Option<usize> {
+    const MAX_LOCATION: usize = 8;
+    if bytes.len() < 5 || &bytes[1..5] != b"]52;" {
+        return None;
+    }
+    let mut at = 5;
+    while at < bytes.len() && bytes[at].is_ascii_alphanumeric() && at < 5 + MAX_LOCATION {
+        at += 1;
+    }
+    if at >= bytes.len() || bytes[at] != b';' {
+        return None;
+    }
+    at += 1;
+    if at >= bytes.len() || bytes[at] != b'?' {
+        return None;
+    }
+    at += 1;
+    // The terminator may still arrive in the next chunk.
+    if at >= bytes.len() {
+        return None;
+    }
+    match bytes[at] {
+        0x07 => Some(at + 1),
+        0x1b if at + 1 < bytes.len() && bytes[at + 1] == 0x5c => Some(at + 2),
+        _ => None,
     }
 }
 
@@ -265,6 +304,7 @@ impl TerminalState {
             received: 0,
             exit_code: None,
             events: Vec::new(),
+            query_carry: Vec::new(),
             anchor: None,
             local_theme: None,
             default_cursor: None,
@@ -356,6 +396,7 @@ impl TerminalState {
                 Part::Output(output) => {
                     let terminal = self.terminal.as_mut().expect("snapshot restored");
                     terminal.vt_write(&output);
+                    self.scan_clipboard_query(&output);
                 }
                 Part::Metadata(value) => self.metadata(&value)?,
             }
@@ -366,6 +407,32 @@ impl TerminalState {
             search.run(terminal)?;
         }
         Ok(())
+    }
+
+    /// Watch raw output for an OSC 52 read query — `ESC ] 52 ; <location> ; ?`
+    /// closed by BEL or ST — which the VT parses but never reports. The client
+    /// answers it itself. A query may arrive split across stream chunks, so the
+    /// tail of the last output is carried into the next scan.
+    fn scan_clipboard_query(&mut self, output: &[u8]) {
+        const CARRY: usize = 24;
+        let carry_len = self.query_carry.len();
+        let mut hay = std::mem::take(&mut self.query_carry);
+        hay.extend_from_slice(output);
+        let mut at = 0;
+        while let Some(offset) = hay[at..].iter().position(|&b| b == 0x1b) {
+            let start = at + offset;
+            at = start + 1;
+            let Some(end) = clipboard_query_end(&hay[start..]) else {
+                continue;
+            };
+            // Report a query once: its terminator must be inside this output.
+            if start + end > carry_len {
+                self.events.push(TermEvent::ClipboardRead);
+            }
+            at = start + end;
+        }
+        let keep = hay.len().saturating_sub(CARRY);
+        self.query_carry = hay[keep..].to_vec();
     }
 
     fn metadata(&mut self, value: &Value) -> Result<()> {
@@ -1516,6 +1583,32 @@ mod tests {
         );
         assert!(events.contains(&TermEvent::ChildExited(3)));
         assert_eq!(state.exit_code, Some(3));
+    }
+
+    #[test]
+    fn osc52_read_query_is_collected() {
+        let mut state = stream_from(b"", 10, 2);
+        state.feed(b"\x1b]52;c;?\x1b\\").unwrap();
+        assert_eq!(state.take_events(), vec![TermEvent::ClipboardRead]);
+    }
+
+    #[test]
+    fn osc52_read_query_split_across_chunks_is_collected_once() {
+        let mut state = stream_from(b"", 10, 2);
+        state.feed(b"\x1b]52").unwrap();
+        state.feed(b";c;?\x07").unwrap();
+        assert_eq!(state.take_events(), vec![TermEvent::ClipboardRead]);
+        // The carried bytes don't re-report the query on later output.
+        state.feed(b"echo done\r\n").unwrap();
+        assert_eq!(state.take_events(), vec![]);
+    }
+
+    #[test]
+    fn osc52_read_query_is_not_a_clipboard_write() {
+        let mut state = stream_from(b"", 10, 2);
+        state.feed(b"\x1b]52;p;?\x1b\\").unwrap();
+        let events = state.take_events();
+        assert_eq!(events, vec![TermEvent::ClipboardRead]);
     }
 
     #[test]

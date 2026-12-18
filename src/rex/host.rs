@@ -244,6 +244,8 @@ pub struct PaneModel {
     pub revision: u64,
     /// Text a program copied (OSC 52), for the UI to put on the clipboard.
     pub clipboard: Option<String>,
+    /// A program asked to read the clipboard (an OSC 52 query), for the UI to answer.
+    pub clipboard_read: bool,
     pub bells: u64,
     pub exit_code: Option<i64>,
     // Keyboard routing needs to see the transition before rendering catches up.
@@ -344,6 +346,12 @@ impl PaneHandle {
 
     pub fn snapshot(&self) -> PaneModel {
         self.model.lock().expect("pane model").clone()
+    }
+
+    /// Take whether a program asked to read the clipboard (an OSC 52 query), for
+    /// the UI to answer with the system clipboard.
+    pub fn take_clipboard_read(&self) -> bool {
+        std::mem::take(&mut self.model.lock().expect("pane model").clipboard_read)
     }
 
     /// Ask the stream something and wait for the answer.
@@ -2151,6 +2159,7 @@ async fn stream(
                         for event in terminal.take_events() {
                             match event {
                                 TermEvent::Clipboard(text) => publish(&|m| m.clipboard = Some(text.clone())),
+                                TermEvent::ClipboardRead => publish(&|m| m.clipboard_read = true),
                                 TermEvent::Bell => publish(&|m| m.bells += 1),
                                 TermEvent::ChildExited(code) => publish(&|m| m.exit_code = Some(code)),
                                 _ => {}

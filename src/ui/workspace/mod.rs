@@ -829,7 +829,7 @@ impl Workspace {
                 let font = self.font.clone();
                 let key = block.clone();
                 let pane = cx.new(|cx| {
-                    let mut pane = TerminalPane::new(host, session, block, font, cx);
+                    let mut pane = TerminalPane::new(host, session.clone(), block, font, cx);
                     pane.copy_on_select = copy_on_select;
                     pane.padding = padding;
                     pane.force_cursor = force_cursor;
@@ -873,6 +873,37 @@ impl Workspace {
                 self.panes.insert(key, pane);
             }
             let pane = &self.panes[&shown];
+            // A program asked to read the clipboard (an OSC 52 query): answer with
+            // the system clipboard, as terminals with clipboard-read support do.
+            // Answer even with no text, so a pasting program falls back instead
+            // of waiting on a timeout. Writes go the other way through
+            // pane.sync_clipboard below.
+            if pane
+                .read(cx)
+                .handle()
+                .is_some_and(|handle| handle.take_clipboard_read())
+            {
+                use base64::Engine;
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                let answer = format!(
+                    "\x1b]52;c;{}\x1b\\",
+                    base64::engine::general_purpose::STANDARD.encode(&text)
+                );
+                self.host().handle.send(HostCommand::Input {
+                    session_id: session.clone(),
+                    block_id: shown.clone(),
+                    method: "com.superlogical.terminal.write",
+                    payload: json!({
+                        "session_id": session,
+                        "block_id": shown,
+                        "args": {"data": answer},
+                    }),
+                    claim: false,
+                });
+            }
             pane.update(cx, |pane, cx| {
                 pane.sync_clipboard(window, cx);
                 if pane.changed() {
