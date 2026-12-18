@@ -100,6 +100,33 @@ impl StatusRecord {
             (state, _) => state.name(),
         }
     }
+
+    /// Whether this record shows exactly what `other` shows, so an activity list
+    /// can keep one row for both. Records compare by what a row would render —
+    /// state, kind, app, title and message — not by who reported them or when.
+    pub fn shows_what(&self, other: &Self) -> bool {
+        self.state == other.state
+            && self.kind == other.kind
+            && self.app == other.app
+            && self.title == other.title
+            && self.msg == other.msg
+    }
+}
+
+/// The records a block's activity rows show: every record except a child that
+/// shows exactly what the root shows. A program may report a root summary plus
+/// children for finer-grained work — opencode's TUI sends both a root report
+/// and one child per pending session, identical while a single session runs —
+/// and the protocol leaves the choice to the terminal ("the terminal decides
+/// which to show"). One row carries everything such a child would.
+pub fn row_records<'a>(
+    records: &'a BTreeMap<String, StatusRecord>,
+) -> impl Iterator<Item = (&'a String, &'a StatusRecord)> + 'a {
+    let root = records.get("");
+    records.iter().filter(move |(id, record)| {
+        // The root record always shows, even when a child matches it.
+        id.as_str().is_empty() || !root.is_some_and(|root| record.shows_what(root))
+    })
 }
 
 /// The most urgent record of a block, which decides its tab indicator.
@@ -312,6 +339,32 @@ mod tests {
         assert_eq!(summary(&records).unwrap().state, ProgramState::Blocked);
         assert_eq!(records["a"].progress, Some(40));
         assert_eq!(records["c"].state, ProgramState::Idle);
+    }
+
+    #[test]
+    fn a_child_that_shows_what_the_root_shows_is_one_row() {
+        let mut records = BTreeMap::new();
+        let root = StatusRecord::parse(&json!({"state": "working", "app": "opencode",
+            "title": "Shipping", "updated_at": "2026-12-18T16:19:51Z"}));
+        records.insert("".into(), root.clone());
+        // opencode reports the pending session the same way as its root summary.
+        records.insert("ses_d765ff030ffe09".into(), root);
+        let shown: Vec<&str> = row_records(&records).map(|(id, _)| id.as_str()).collect();
+        assert_eq!(shown, [""]);
+        // A child that says something different still shows.
+        records.insert(
+            "ses_blocked".into(),
+            StatusRecord::parse(&json!({"state": "blocked", "kind": "permission",
+                "app": "opencode", "title": "Shipping", "msg": "Allow edit?",
+                "updated_at": "x"})),
+        );
+        let shown: Vec<&str> = row_records(&records).map(|(id, _)| id.as_str()).collect();
+        assert_eq!(shown, ["", "ses_blocked"]);
+        // With no root record, every child shows.
+        let mut no_root = records.clone();
+        no_root.remove("");
+        let shown: Vec<&str> = row_records(&no_root).map(|(id, _)| id.as_str()).collect();
+        assert_eq!(shown, ["ses_blocked", "ses_d765ff030ffe09"]);
     }
 
     #[test]

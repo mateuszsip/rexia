@@ -4,7 +4,7 @@ use super::{Workspace, activity_mark};
 use crate::{
     notify::{Note, Notifier, Urgency},
     rex::{
-        activity::{ProgramState, StatusRecord},
+        activity::{ProgramState, StatusRecord, row_records},
         host::{BlockState, HostModel},
         view::Window as ViewWindow,
     },
@@ -344,7 +344,7 @@ impl Workspace {
                     },
                     |pane| titles::pane_title(pane, Some(state)),
                 );
-                for (process, record) in &state.records {
+                for (process, record) in row_records(&state.records) {
                     let mark = self.record_mark(host, block, record);
                     if mark.is_none()
                         && !(settings.include_idle && record.state == ProgramState::Idle)
